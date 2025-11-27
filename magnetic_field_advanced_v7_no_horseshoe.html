@@ -1,0 +1,1038 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>磁场可视化演示（条形磁铁 / 载流导线 / 线圈 / 蹄形磁铁）</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            overflow: hidden;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            background: radial-gradient(circle at 20% 20%, #182848 0, #0b1020 40%, #050814 100%);
+            color: #f5f5f5;
+        }
+        #topBar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            z-index: 10;
+            padding: 8px 16px;
+            background: rgba(5, 10, 25, 0.94);
+            backdrop-filter: blur(10px);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+        }
+        #topBar label {
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        #topBar select,
+        #topBar input[type="range"] {
+            margin-left: 2px;
+        }
+        #strengthHint {
+            font-size: 13px;
+            opacity: 0.9;
+        }
+        #fieldCanvas {
+            position: absolute;
+            left: 0;
+            top: 52px;
+            width: 100%;
+            height: calc(100% - 52px);
+            display: block;
+        }
+        @media (max-width: 720px) {
+            #fieldCanvas {
+                top: 76px;
+                height: calc(100% - 76px);
+            }
+        }
+        button {
+            border-radius: 999px;
+            border: 1px solid rgba(120, 200, 255, 0.5);
+            background: radial-gradient(circle at 30% 20%, #2c7be5 0, #14213d 40%, #050814 100%);
+            color: #f5f5f5;
+            padding: 4px 12px;
+            font-size: 13px;
+            cursor: pointer;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+        }
+        button.toggled {
+            border-color: #ffb703;
+            box-shadow: 0 0 8px rgba(255, 183, 3, 0.6);
+        }
+    </style>
+</head>
+<body>
+    <div id="topBar">
+        <label>
+            模式：
+            <select id="mode">
+                <option value="bar">条形磁铁</option>
+                <option value="wire">载流直导线</option>
+                <option value="loop">通电线圈（横放，右手螺旋）</option></select>
+        </label>
+
+        <label>
+            强度 / 极性：
+            <input id="strength" type="range" min="-1" max="1" step="0.1" value="1">
+        </label>
+
+        <button id="toggleLinesBtn">显示磁感线</button>
+        <button id="toggleBBtn">显示磁场方向</button>
+
+        <span id="strengthHint"></span>
+    </div>
+
+    <canvas id="fieldCanvas"></canvas>
+
+    <script>
+    window.addEventListener('load', function () {
+        const canvas = document.getElementById('fieldCanvas');
+        if (!canvas) {
+            console.error('找不到 id="fieldCanvas" 的 canvas！');
+            return;
+        }
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            console.error('当前浏览器不支持 canvas.getContext("2d")');
+            return;
+        }
+
+        const modeSelect = document.getElementById('mode');
+        const strengthSlider = document.getElementById('strength');
+        const strengthHint = document.getElementById('strengthHint');
+        const toggleLinesBtn = document.getElementById('toggleLinesBtn');
+        const toggleBBtn = document.getElementById('toggleBBtn');
+
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+        canvas.width = width;
+        canvas.height = height;
+
+        let mouseX = null;
+        let mouseY = null;
+
+        let showFieldLines = false;
+        let showBDir = false;   // 是否显示“磁场方向”箭头（特别是通电线圈里的 B）
+        let fieldLines = []; // 存储磁感线轨迹
+
+        function resizeCanvas() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+            rebuildFieldLines();
+            drawScene();
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+
+        canvas.addEventListener('mousemove', function (e) {
+            const rect = canvas.getBoundingClientRect();
+            mouseX = e.clientX - rect.left;
+            mouseY = e.clientY - rect.top;
+            drawScene();
+        });
+
+        canvas.addEventListener('mouseleave', function () {
+            mouseX = null;
+            mouseY = null;
+            drawScene();
+        });
+
+        modeSelect.addEventListener('change', function () {
+            updateStrengthHint();
+            rebuildFieldLines();
+            drawScene();
+        });
+
+        strengthSlider.addEventListener('input', function () {
+            updateStrengthHint();
+            rebuildFieldLines();
+            drawScene();
+        });
+
+        toggleLinesBtn.addEventListener('click', function () {
+            showFieldLines = !showFieldLines;
+            toggleLinesBtn.textContent = showFieldLines ? '隐藏磁感线' : '显示磁感线';
+            toggleLinesBtn.classList.toggle('toggled', showFieldLines);
+            if (showFieldLines && fieldLines.length === 0) {
+                rebuildFieldLines();
+            }
+            drawScene();
+        });
+
+        toggleBBtn.addEventListener('click', function () {
+            showBDir = !showBDir;
+            toggleBBtn.textContent = showBDir ? '隐藏磁场方向' : '显示磁场方向';
+            toggleBBtn.classList.toggle('toggled', showBDir);
+            drawScene();
+        });
+
+        function updateStrengthHint() {
+            const mode = modeSelect.value;
+            const s = parseFloat(strengthSlider.value);
+            if (mode === 'bar' || mode === 'horseshoe') {
+                if (s >= 0) {
+                    strengthHint.textContent = '条形 / 蹄形磁铁：左侧为 N 极，右侧为 S 极；滑到负值时 N/S 互换，磁感线方向反转。';
+                } else {
+                    strengthHint.textContent = '当前为反向极性：右侧为 N 极，左侧为 S 极。';
+                }
+            } else if (mode === 'loop') {
+                if (s >= 0) {
+                    strengthHint.textContent = '通电线圈：线圈内部 B 从左指向右；线圈前侧电流 I 向下，满足右手螺旋定则（拇指指向 B，四指指向 I）。';
+                } else {
+                    strengthHint.textContent = '通电线圈（反向）：B 从右指向左；线圈前侧电流 I 向上，同样满足右手螺旋定则。';
+                }
+            } else {
+                if (s >= 0) {
+                    strengthHint.textContent = '载流直导线：电流从屏幕里指向你（⊙），磁感线逆时针环绕（右手拇指指向你，四指方向即磁感线方向）。';
+                } else {
+                    strengthHint.textContent = '载流直导线：电流从你指向屏幕里（⊗），磁感线顺时针环绕（右手拇指指向屏幕，四指方向即磁感线方向）。';
+                }
+            }
+        }
+
+        // ---- 物理坐标变换（以画布中心为原点） ----
+        function screenToPhys(x, y, scale) {
+            const cx = width / 2;
+            const cy = height / 2;
+            return {
+                X: (x - cx) / scale,
+                Y: (cy - y) / scale // y轴向上为正
+            };
+        }
+
+        // ---- 磁场模型 ----
+
+        // 条形磁铁 / 通电线圈 / 蹄形磁铁：用“磁荷”模型近似（偶极）
+        function fieldDipoleLike(x, y, config) {
+            const scale = 80;
+            const { X, Y } = screenToPhys(x, y, scale);
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const sign = s >= 0 ? 1 : -1;
+            const d = config.d || 1.0;
+
+            const north = { x: -d, y: 0, q: 1 * sign };
+            const south = { x: +d, y: 0, q: -1 * sign };
+
+            const epsilon = 1e-3;
+
+            function contrib(charge) {
+                const dx = X - charge.x;
+                const dy = Y - charge.y;
+                const r2 = dx * dx + dy * dy + epsilon;
+                const r = Math.sqrt(r2);
+                const factor = charge.q / (r2 * r);
+                return { bx: factor * dx, by: factor * dy };
+            }
+
+            const c1 = contrib(north);
+            const c2 = contrib(south);
+
+            return {
+                bx: c1.bx + c2.bx,
+                by: c1.by + c2.by
+            };
+        }
+
+        function fieldBarMagnet(x, y) {
+            return fieldDipoleLike(x, y, { d: 1.0 });
+        }
+
+        // 通电线圈：用更“紧”的偶极子近似，d 小一些
+        function fieldLoop(x, y) {
+            return fieldDipoleLike(x, y, { d: 0.7 });
+        }
+
+        // 蹄形磁铁：两极更靠近一些
+        function fieldHorseshoe(x, y) {
+            return fieldDipoleLike(x, y, { d: 0.6 });
+        }
+
+        // 载流直导线：理想无限长直导线
+        function fieldWire(x, y) {
+            const scale = 80;
+            const { X, Y } = screenToPhys(x, y, scale);
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const sign = s >= 0 ? 1 : -1;
+
+            const epsilon = 1e-4;
+            const r2 = X * X + Y * Y + epsilon;
+
+            let bx = -Y / r2;
+            let by =  X / r2;
+
+            bx *= sign;
+            by *= sign;
+
+            return { bx, by };
+        }
+
+        function getField(x, y) {
+            const mode = modeSelect.value;
+            if (mode === 'bar') {
+                return fieldBarMagnet(x, y);
+            } else if (mode === 'wire') {
+                return fieldWire(x, y);
+            } else if (mode === 'loop') {
+                return fieldLoop(x, y);
+            } else {
+                // horseshoe
+                return fieldHorseshoe(x, y);
+            }
+        }
+
+        // ---- 安全 tanh ----
+        function safeTanh(v) {
+            if (Math.tanh) return Math.tanh(v);
+            if (v > 5) return 0.9999;
+            if (v < -5) return -0.9999;
+            const e1 = Math.exp(v);
+            const e2 = Math.exp(-v);
+            return (e1 - e2) / (e1 + e2);
+        }
+
+        // ---- 绘制磁场矢量箭头（背景） ----
+        function drawFieldArrows() {
+            const step = 54;
+            const arrowMaxLen = 22;
+
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = 'rgba(120,180,255,0.9)';
+
+            for (let x = step / 2; x < width; x += step) {
+                for (let y = step / 2; y < height; y += step) {
+                    const { bx, by } = getField(x, y);
+                    const len = Math.sqrt(bx * bx + by * by);
+                    if (len < 1e-4) continue;
+
+                    const scale = arrowMaxLen * safeTanh(len) / len;
+                    const dx = bx * scale;
+                    const dy = -by * scale; // 屏幕 y 向下
+
+                    drawArrow(x, y, x + dx, y + dy);
+                }
+            }
+        }
+
+        function drawArrow(x1, y1, x2, y2) {
+            const headLen = 6;
+            const angle = Math.atan2(y2 - y1, x2 - x1);
+
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.moveTo(x2, y2);
+            ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6),
+                y2 - headLen * Math.sin(angle - Math.PI / 6));
+            ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6),
+                y2 - headLen * Math.sin(angle + Math.PI / 6));
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(120,180,255,0.9)';
+            ctx.fill();
+        }
+
+        // ---- 磁感线生成与绘制 ----
+
+        function rebuildFieldLines() {
+            fieldLines = [];
+            if (!showFieldLines) return;
+
+            const mode = modeSelect.value;
+            const cx = width / 2;
+            const cy = height / 2;
+
+            // 特别为“蹄形磁铁”单独设计磁感线：让它在两极之间更直观、像课本
+            if (mode === 'horseshoe') {
+                buildHorseshoeFieldLines(cx, cy);
+                return;
+            }
+
+            const seeds = [];
+
+            if (mode === 'wire') {
+                // 导线：在导线周围一圈取种子点，磁感线为圆形闭合（疏一点）
+                const r0 = Math.min(width, height) * 0.23;
+                const N = 8;  // 以前是 18，现在更稀疏
+                for (let i = 0; i < N; i++) {
+                    const theta = (2 * Math.PI * i) / N;
+                    const sx = cx + r0 * Math.cos(theta);
+                    const sy = cy + r0 * Math.sin(theta);
+                    seeds.push({ x: sx, y: sy });
+                }
+            } else {
+                // 偶极类（条形、线圈）：
+                // 在 N 极附近取一圈种子点，只沿磁场方向追踪
+                const scale = 80;
+                const s = parseFloat(strengthSlider.value) || 0;
+                const d_map = (mode === 'bar') ? 1.0 : 0.7;
+                // north 在物理坐标 X=-d_map，对应屏幕坐标：
+                const xN = cx + (-d_map * scale);
+                const yN = cy;
+                const rSeed = 18;
+                const N = 12;
+                for (let i = 0; i < N; i++) {
+                    const theta = (Math.PI * 0.3) + (Math.PI * 0.4) * (i / (N - 1));
+                    const sx = xN + rSeed * Math.cos(theta);
+                    const sy = yN + rSeed * Math.sin(theta);
+                    seeds.push({ x: sx, y: sy });
+                }
+            }
+
+            const maxLines = seeds.length;
+            for (let i = 0; i < maxLines; i++) {
+                const seed = seeds[i];
+                if (mode === 'wire') {
+                    // 为导线模式专门只保留一个方向，并且方向与磁场方向一致（方便画箭头）
+                    const s = parseFloat(strengthSlider.value) || 0;
+                    const dirSign = (s >= 0) ? +1 : -1;  // s>=0: 逆时针；s<0: 顺时针
+                    const lineForward = traceFieldLine(seed.x, seed.y, dirSign);
+                    if (lineForward.length > 1) fieldLines.push(lineForward);
+                } else {
+                    const lineForward = traceFieldLine(seed.x, seed.y, +1);
+                    if (lineForward.length > 1) fieldLines.push(lineForward);
+                }
+            }
+        }
+
+        // 为蹄形磁铁专门构造几条“手动画”的磁感线，让它看起来像课本图
+        function buildHorseshoeFieldLines(cx, cy) {
+            fieldLines = [];
+
+            const outerR = 90;
+            const innerR = 55;
+            const legWidth = 38;
+            const blockHeight = 40;
+            const blockY = cy + 10 + innerR - 12;
+
+            const leftX = cx - innerR - legWidth + 5;
+            const rightX = cx + innerR - 5;
+            const leftCenterX = leftX + legWidth / 2;
+            const rightCenterX = rightX + legWidth / 2;
+            const midY = blockY + blockHeight / 2;
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const leftIsN = (s >= 0); // 和画 N/S 的规则保持一致
+
+            // 决定哪一侧是 N 极，磁感线从 N 流向 S
+            let xN, xS;
+            if (leftIsN) {
+                xN = leftCenterX;
+                xS = rightCenterX;
+            } else {
+                xN = rightCenterX;
+                xS = leftCenterX;
+            }
+
+            const lineCount = 6;            // 磁感线条数
+            const spreadY = blockHeight * 0.9;  // 在两极之间的“高度范围”
+
+            for (let i = 0; i < lineCount; i++) {
+                const tRow = (i / (lineCount - 1)) - 0.5;  // -0.5 ~ 0.5
+                const y0 = midY + tRow * spreadY * 0.7;   // 线的“中线高度”
+                const ctrlYOffset = 60 + Math.abs(tRow) * 20;  // 越边缘的线弯曲越明显
+                const ctrlXOffset = 25 + Math.abs(tRow) * 10;
+
+                // 控制点大致在 U 形顶部，让线条略微拱起
+                const xCtrl = cx + ctrlXOffset * (leftIsN ? 1 : -1);
+                const yCtrl = y0 - ctrlYOffset;
+
+                const pts = [];
+                const segN = 40;
+                for (let k = 0; k <= segN; k++) {
+                    const u = k / segN;
+                    // 用二次 Bezier：P(u) = (1-u)^2 * P0 + 2(1-u)u * Pc + u^2 * P1
+                    const x = (1 - u) * (1 - u) * xN + 2 * (1 - u) * u * xCtrl + u * u * xS;
+                    const y = (1 - u) * (1 - u) * y0 + 2 * (1 - u) * u * yCtrl + u * u * y0;
+                    pts.push({ x, y });
+                }
+                fieldLines.push(pts);
+            }
+        }
+
+        function traceFieldLine(x0, y0, dirSign) {
+            const pts = [];
+            let x = x0;
+            let y = y0;
+            const maxSteps = 800;
+            const h = 6; // 步长小一点，让磁感线更平滑
+
+            for (let i = 0; i < maxSteps; i++) {
+                if (x < -20 || x > width + 20 || y < -20 || y > height + 20) break;
+                pts.push({ x, y });
+
+                const f = getField(x, y);
+                let bx = f.bx;
+                let by = f.by;
+                const len = Math.sqrt(bx * bx + by * by);
+                if (len < 1e-5) break;
+
+                const vx = (bx / len) * dirSign;
+                const vy = (-by / len) * dirSign; // 投到屏幕坐标
+
+                x += vx * h;
+                y += vy * h;
+            }
+            return pts;
+        }
+
+        function drawFieldLines() {
+            if (!showFieldLines || fieldLines.length === 0) return;
+
+            ctx.lineWidth = 1.5;
+            const grad = ctx.createLinearGradient(0, 0, width, height);
+            grad.addColorStop(0, 'rgba(255,255,255,0.9)');
+            grad.addColorStop(0.5, 'rgba(255,214,150,0.95)');
+            grad.addColorStop(1, 'rgba(255,140,140,0.95)');
+            ctx.strokeStyle = grad;
+
+            for (const line of fieldLines) {
+                if (line.length < 2) continue;
+                // 先画整条线
+                ctx.beginPath();
+                ctx.moveTo(line[0].x, line[0].y);
+                for (let i = 1; i < line.length; i++) {
+                    ctx.lineTo(line[i].x, line[i].y);
+                }
+                ctx.stroke();
+
+                // 再在磁感线上加一个或两个箭头，标明方向
+                // 这里用线上的 1/3 和 2/3 处做箭头
+                const arrowPositions = [1 / 3, 2 / 3];
+                for (const t of arrowPositions) {
+                    const idx = Math.floor(line.length * t);
+                    if (idx <= 0 || idx >= line.length - 1) continue;
+                    const p0 = line[idx - 1];
+                    const p1 = line[idx + 1];
+                    drawSmallArrowAlongLine(p0, p1);
+                }
+            }
+        }
+
+        // 在线段 p0 -> p1 上画一个小箭头，不再画整条线，只画箭头头部
+        function drawSmallArrowAlongLine(p0, p1) {
+            const x1 = p0.x;
+            const y1 = p0.y;
+            const x2 = p1.x;
+            const y2 = p1.y;
+
+            const headLen = 7;
+            const angle = Math.atan2(y2 - y1, x2 - x1);
+
+            // 箭头的“尖端”放在 p1 略微前一点
+            const ax = x2;
+            const ay = y2;
+
+            ctx.beginPath();
+            ctx.moveTo(
+                ax - headLen * Math.cos(angle - Math.PI / 6),
+                ay - headLen * Math.sin(angle - Math.PI / 6)
+            );
+            ctx.lineTo(ax, ay);
+            ctx.lineTo(
+                ax - headLen * Math.cos(angle + Math.PI / 6),
+                ay - headLen * Math.sin(angle + Math.PI / 6)
+            );
+            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+        }
+
+        // ---- 3D 风格绘制：本体 ----
+
+        function drawBarMagnetBody() {
+            const cx = width / 2;
+            const cy = height / 2;
+            const magnetWidth = 220;
+            const magnetHeight = 46;
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const sign = s >= 0 ? 1 : -1;
+            const leftIsN = (sign >= 0);
+
+            const baseX = cx - magnetWidth / 2;
+            const baseY = cy - magnetHeight / 2;
+
+            ctx.save();
+            ctx.shadowColor = 'rgba(0,0,0,0.65)';
+            ctx.shadowBlur = 18;
+            ctx.shadowOffsetY = 10;
+
+            ctx.beginPath();
+            const radius = 12;
+            roundRectPath(ctx, baseX, baseY, magnetWidth, magnetHeight, radius);
+            const bodyGrad = ctx.createLinearGradient(baseX, baseY, baseX, baseY + magnetHeight);
+            bodyGrad.addColorStop(0, '#111827');
+            bodyGrad.addColorStop(1, '#020617');
+            ctx.fillStyle = bodyGrad;
+            ctx.fill();
+            ctx.restore();
+
+            const mid = cx;
+
+            const leftGrad = ctx.createLinearGradient(baseX, baseY, mid, baseY + magnetHeight);
+            const rightGrad = ctx.createLinearGradient(mid, baseY, baseX + magnetWidth, baseY + magnetHeight);
+
+            const red = '#f94144';
+            const blue = '#277da1';
+
+            if (leftIsN) {
+                leftGrad.addColorStop(0, lighten(red, 0.35));
+                leftGrad.addColorStop(1, red);
+                rightGrad.addColorStop(0, lighten(blue, 0.35));
+                rightGrad.addColorStop(1, blue);
+            } else {
+                leftGrad.addColorStop(0, lighten(blue, 0.35));
+                leftGrad.addColorStop(1, blue);
+                rightGrad.addColorStop(0, lighten(red, 0.35));
+                rightGrad.addColorStop(1, red);
+            }
+
+            ctx.save();
+            ctx.beginPath();
+            roundRectPath(ctx, baseX, baseY, magnetWidth / 2, magnetHeight, radius);
+            ctx.clip();
+            ctx.fillStyle = leftGrad;
+            ctx.fill();
+            ctx.restore();
+
+            ctx.save();
+            ctx.beginPath();
+            roundRectPath(ctx, baseX + magnetWidth / 2, baseY, magnetWidth / 2, magnetHeight, radius);
+            ctx.clip();
+            ctx.fillStyle = rightGrad;
+            ctx.fill();
+            ctx.restore();
+
+            ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(mid, baseY);
+            ctx.lineTo(mid, baseY + magnetHeight);
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 18px system-ui';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            if (leftIsN) {
+                ctx.fillText('N', cx - magnetWidth / 4, cy);
+                ctx.fillText('S', cx + magnetWidth / 4, cy);
+            } else {
+                ctx.fillText('S', cx - magnetWidth / 4, cy);
+                ctx.fillText('N', cx + magnetWidth / 4, cy);
+            }
+        }
+
+        function drawWireBody() {
+            const cx = width / 2;
+            const cy = height / 2;
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const sign = s >= 0 ? 1 : -1;
+
+            ctx.save();
+            ctx.shadowColor = 'rgba(0,0,0,0.6)';
+            ctx.shadowBlur = 14;
+            ctx.shadowOffsetY = 8;
+
+            ctx.beginPath();
+            ctx.lineWidth = 12;
+            const wireGrad = ctx.createLinearGradient(cx, cy - 80, cx, cy + 80);
+            wireGrad.addColorStop(0, '#f97316');
+            wireGrad.addColorStop(1, '#b45309');
+            ctx.strokeStyle = wireGrad;
+            ctx.moveTo(cx, cy - 80);
+            ctx.lineTo(cx, cy + 80);
+            ctx.stroke();
+            ctx.restore();
+
+            const R = 22;
+            ctx.beginPath();
+            const discGrad = ctx.createRadialGradient(cx - 8, cy - 8, 4, cx, cy, R);
+            discGrad.addColorStop(0, '#f9fafb');
+            discGrad.addColorStop(1, '#6b7280');
+            ctx.fillStyle = discGrad;
+            ctx.arc(cx, cy, R, 0, 2 * Math.PI);
+            ctx.fill();
+
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'rgba(15,23,42,0.9)';
+            ctx.stroke();
+
+            ctx.save();
+            ctx.lineWidth = 2.4;
+            ctx.strokeStyle = '#111827';
+            if (sign >= 0) {
+                ctx.beginPath();
+                ctx.arc(cx, cy, 6, 0, 2 * Math.PI);
+                ctx.fillStyle = '#111827';
+                ctx.fill();
+            } else {
+                ctx.beginPath();
+                ctx.moveTo(cx - 6, cy - 6);
+                ctx.lineTo(cx + 6, cy + 6);
+                ctx.moveTo(cx - 6, cy + 6);
+                ctx.lineTo(cx + 6, cy - 6);
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        // 通电线圈：横放，线圈前侧画“电流向上 / 向下”的箭头；B 用按钮控制是否显示
+        function drawLoopBody() {
+            const cx = width / 2;
+            const cy = height / 2;
+            const bodyWidth = 230;
+            const bodyHeight = 50;
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const sign = s >= 0 ? 1 : -1;
+
+            const baseX = cx - bodyWidth / 2;
+            const baseY = cy - bodyHeight / 2;
+
+            // 线圈主躯干（稍微圆一点，好看些）
+            ctx.save();
+            ctx.shadowColor = 'rgba(0,0,0,0.7)';
+            ctx.shadowBlur = 20;
+            ctx.shadowOffsetY = 10;
+
+            ctx.beginPath();
+            const radius = 20;
+            roundRectPath(ctx, baseX, baseY, bodyWidth, bodyHeight, radius);
+            const bodyGrad = ctx.createLinearGradient(baseX, baseY, baseX, baseY + bodyHeight);
+            bodyGrad.addColorStop(0, '#facc15');
+            bodyGrad.addColorStop(0.4, '#f59e0b');
+            bodyGrad.addColorStop(1, '#b45309');
+            ctx.fillStyle = bodyGrad;
+            ctx.fill();
+            ctx.restore();
+
+            // 上边缘高光
+            ctx.save();
+            const highlightGrad = ctx.createLinearGradient(baseX, baseY, baseX, baseY + bodyHeight / 2);
+            highlightGrad.addColorStop(0, 'rgba(255,255,255,0.7)');
+            highlightGrad.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.beginPath();
+            roundRectPath(ctx, baseX + 2, baseY + 2, bodyWidth - 4, bodyHeight / 2, radius * 0.8);
+            ctx.fillStyle = highlightGrad;
+            ctx.fill();
+            ctx.restore();
+
+            // 仿多匝线圈的浅色竖条
+            ctx.save();
+            ctx.beginPath();
+            roundRectPath(ctx, baseX, baseY, bodyWidth, bodyHeight, radius);
+            ctx.clip();
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+            const nTurns = 9;
+            for (let i = 1; i < nTurns; i++) {
+                const x = baseX + (bodyWidth * i) / nTurns;
+                ctx.beginPath();
+                ctx.moveTo(x, baseY + 6);
+                ctx.lineTo(x, baseY + bodyHeight - 6);
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            // N / S 极（按内部 B 方向）
+            const leftLabelX = baseX + 22;
+            const rightLabelX = baseX + bodyWidth - 22;
+            ctx.fillStyle = '#111827';
+            ctx.font = 'bold 18px system-ui';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            if (sign >= 0) {
+                // B: 左 -> 右
+                ctx.fillText('S', leftLabelX, cy);
+                ctx.fillText('N', rightLabelX, cy);
+            } else {
+                ctx.fillText('N', leftLabelX, cy);
+                ctx.fillText('S', rightLabelX, cy);
+            }
+
+            // 线圈前侧的电流 I：在长条“靠前的一侧”画几根竖直箭头，上或下
+            const arrowCount = 4;
+            const marginX = 35;
+            const topY = baseY + 8;
+            const bottomY = baseY + bodyHeight - 8;
+            ctx.strokeStyle = '#f97316';
+            ctx.fillStyle = '#f97316';
+            ctx.lineWidth = 2.2;
+            for (let i = 0; i < arrowCount; i++) {
+                const xMid = baseX + marginX + ( (bodyWidth - 2 * marginX) * i ) / (arrowCount - 1);
+                if (sign >= 0) {
+                    // B 向右时：线圈前侧电流实际应向下（右手螺旋定则）
+                    ctx.beginPath();
+                    ctx.moveTo(xMid, topY);
+                    ctx.lineTo(xMid, bottomY);
+                    ctx.stroke();
+                    const head = 6;
+                    ctx.beginPath();
+                    ctx.moveTo(xMid, bottomY);
+                    ctx.lineTo(xMid - head, bottomY - 6);
+                    ctx.lineTo(xMid + head, bottomY - 6);
+                    ctx.closePath();
+                    ctx.fill();
+                } else {
+                    // B 向左时：线圈前侧电流向上
+                    ctx.beginPath();
+                    ctx.moveTo(xMid, bottomY);
+                    ctx.lineTo(xMid, topY);
+                    ctx.stroke();
+                    const head = 6;
+                    ctx.beginPath();
+                    ctx.moveTo(xMid, topY);
+                    ctx.lineTo(xMid - head, topY + 6);
+                    ctx.lineTo(xMid + head, topY + 6);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+
+            // 标注 I
+            ctx.fillStyle = '#fb923c';
+            ctx.font = 'bold 16px system-ui';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('I', baseX + 8, baseY - 4);
+
+            // 如果开启“显示磁场方向”，在轴线上画一根 B 箭头
+            if (showBDir) {
+                const bY = cy;
+                const marginB = 45;
+                let bStartX, bEndX, bDir;
+                if (sign >= 0) {
+                    // B：左 -> 右
+                    bStartX = baseX + marginB;
+                    bEndX = baseX + bodyWidth - marginB;
+                    bDir = +1;
+                } else {
+                    // B：右 -> 左
+                    bStartX = baseX + bodyWidth - marginB;
+                    bEndX = baseX + marginB;
+                    bDir = -1;
+                }
+
+                ctx.strokeStyle = '#e5e7eb';
+                ctx.fillStyle = '#e5e7eb';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(bStartX, bY);
+                ctx.lineTo(bEndX, bY);
+                ctx.stroke();
+
+                const headLenB = 11;
+                ctx.beginPath();
+                ctx.moveTo(bEndX, bY);
+                ctx.lineTo(bEndX - bDir * headLenB, bY - 5);
+                ctx.lineTo(bEndX - bDir * headLenB, bY + 5);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.font = 'bold 18px system-ui';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+                ctx.fillText('B', (bStartX + bEndX) / 2, bY + 6);
+            }
+        }
+
+        function drawHorseshoeBody() {
+            const cx = width / 2;
+            const cy = height / 2;
+            const outerR = 90;
+            const innerR = 55;
+            const legWidth = 38;
+
+            const s = parseFloat(strengthSlider.value) || 0;
+            const sign = s >= 0 ? 1 : -1;
+            const leftIsN = (sign >= 0);
+
+            ctx.save();
+            ctx.shadowColor = 'rgba(0,0,0,0.7)';
+            ctx.shadowBlur = 20;
+            ctx.shadowOffsetY = 10;
+
+            ctx.beginPath();
+            ctx.arc(cx, cy + 10, outerR, Math.PI * 0.25, Math.PI * 0.75, true);
+            ctx.arc(cx, cy + 10, innerR, Math.PI * 0.75, Math.PI * 0.25, false);
+            ctx.closePath();
+
+            const horseGrad = ctx.createLinearGradient(cx - outerR, cy - 40, cx + outerR, cy + 40);
+            horseGrad.addColorStop(0, '#1d4ed8');
+            horseGrad.addColorStop(0.5, '#111827');
+            horseGrad.addColorStop(1, '#dc2626');
+            ctx.fillStyle = horseGrad;
+            ctx.fill();
+            ctx.restore();
+
+            ctx.save();
+            const blockHeight = 40;
+            const blockY = cy + 10 + innerR - 12;
+
+            const leftX = cx - innerR - legWidth + 5;
+            const rightX = cx + innerR - 5;
+
+            const red = '#ef4444';
+            const blue = '#2563eb';
+
+            function drawEndBlock(x, isLeft) {
+                const grad = ctx.createLinearGradient(x, blockY, x, blockY + blockHeight);
+                const isN = (isLeft && leftIsN) || (!isLeft && !leftIsN);
+                if (isN) {
+                    grad.addColorStop(0, lighten(red, 0.4));
+                    grad.addColorStop(1, red);
+                } else {
+                    grad.addColorStop(0, lighten(blue, 0.4));
+                    grad.addColorStop(1, blue);
+                }
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                roundRectPath(ctx, x, blockY, legWidth, blockHeight, 10);
+                ctx.fill();
+
+                ctx.fillStyle = '#f9fafb';
+                ctx.font = 'bold 18px system-ui';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(isN ? 'N' : 'S', x + legWidth / 2, blockY + blockHeight / 2);
+            }
+
+            drawEndBlock(leftX, true);
+            drawEndBlock(rightX, false);
+            ctx.restore();
+        }
+
+        // ---- 小指南针 ----
+        function drawCompass() {
+            if (mouseX === null || mouseY === null) return;
+
+            const { bx, by } = getField(mouseX, mouseY);
+            let angle = Math.atan2(by, bx);
+
+            const len = Math.sqrt(bx * bx + by * by);
+            if (len < 1e-5) {
+                angle = -Math.PI / 2;
+            }
+
+            const r = 14;
+
+            ctx.beginPath();
+            ctx.arc(mouseX, mouseY, r, 0, 2 * Math.PI);
+            ctx.fillStyle = 'rgba(15,23,42,0.9)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(250,250,250,0.9)';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+
+            const inner = r - 3;
+
+            const nx = mouseX + inner * Math.cos(-angle);
+            const ny = mouseY + inner * Math.sin(-angle);
+
+            const sx = mouseX - inner * Math.cos(-angle);
+            const sy = mouseY - inner * Math.sin(-angle);
+
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(mouseX, mouseY);
+            ctx.lineTo(nx, ny);
+            ctx.strokeStyle = 'rgba(248,250,252,0.9)';
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.arc(nx, ny, 3, 0, 2 * Math.PI);
+            ctx.fillStyle = '#f97316';
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(sx, sy, 3, 0, 2 * Math.PI);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fill();
+        }
+
+        // ---- 工具函数 ----
+        function roundRectPath(ctx, x, y, w, h, r) {
+            const radius = Math.min(r, w / 2, h / 2);
+            ctx.moveTo(x + radius, y);
+            ctx.arcTo(x + w, y, x + w, y + h, radius);
+            ctx.arcTo(x + w, y + h, x, y + h, radius);
+            ctx.arcTo(x, y + h, x, y, radius);
+            ctx.arcTo(x, y, x + w, y, radius);
+        }
+
+        function lighten(hex, amount) {
+            const col = parseInt(hex.slice(1), 16);
+            let r = (col >> 16) & 255;
+            let g = (col >> 8) & 255;
+            let b = col & 255;
+            r = Math.min(255, Math.round(r + 255 * amount));
+            g = Math.min(255, Math.round(g + 255 * amount));
+            b = Math.min(255, Math.round(b + 255 * amount));
+            return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+        }
+
+        // ---- 总场景绘制 ----
+        function drawScene() {
+            ctx.clearRect(0, 0, width, height);
+
+            const bgGrad = ctx.createRadialGradient(
+                width * 0.2, height * 0.2, 10,
+                width * 0.5, height * 0.7, Math.max(width, height)
+            );
+            bgGrad.addColorStop(0, 'rgba(56,189,248,0.16)');
+            bgGrad.addColorStop(0.4, 'rgba(37,99,235,0.06)');
+            bgGrad.addColorStop(1, 'rgba(15,23,42,0.0)');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, width, height);
+
+            drawFieldArrows();
+
+            if (showFieldLines) {
+                drawFieldLines();
+            }
+
+            const mode = modeSelect.value;
+            if (mode === 'bar') {
+                drawBarMagnetBody();
+            } else if (mode === 'wire') {
+                drawWireBody();
+            } else if (mode === 'loop') {
+                drawLoopBody();
+            } else {
+                drawHorseshoeBody();
+            }
+
+            drawCompass();
+        }
+
+        // 初始化
+        updateStrengthHint();
+        rebuildFieldLines();
+        drawScene();
+    });
+    </script>
+</body>
+</html>
